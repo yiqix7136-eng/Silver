@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh_CN</string>
+	<key>CFBundleExecutable</key>
+	<string>Silver</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.codex.CoverCue</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Silver</string>
+	<key>CFBundleDisplayName</key>
+	<string>Silver</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.24.1</string>
+	<key>CFBundleVersion</key>
+	<string>36</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>LSUIElement</key>
+	<false/>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>Silver 需要读取你的音乐资料库和专辑封面，让你无需打开音乐 App 即可浏览专辑。</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Silver 需要控制系统“音乐”，以便播放资料库歌曲并同步播放进度。</string>
+</dict>
+</plist>

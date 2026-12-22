@@ -1,0 +1,10 @@
+.DS_Store
+.build/
+.swiftpm/
+work/
+outputs/
+*.p12
+*.pem
+*.key
+*.cer
+.env
