@@ -1,3 +1,7 @@
+[![Silver 1.24.1 宣传片，点击下载有声版](docs/Silver-preview.webp)](https://github.com/yiqix7136-eng/Silver/releases/download/v1.24.1/Silver-1.24.1-Promo.mp4)
+
+[下载有声宣传片 · 24 秒 · 1080p / 60 fps](https://github.com/yiqix7136-eng/Silver/releases/download/v1.24.1/Silver-1.24.1-Promo.mp4)
+
 # Silver
 
 Silver 是一款 macOS 专辑封面播放器。它通过 MusicKit 读取 Apple Music 资料库，并使用独立的 ApplicationMusicPlayer 播放，无需打开系统“音乐”App。
