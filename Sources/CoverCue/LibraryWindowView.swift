@@ -4,6 +4,11 @@ import SwiftUI
 struct LibraryWindowView: View {
     @ObservedObject var controller: MusicController
     @ObservedObject private var preferences = SilverPreferences.shared
+    @Namespace private var modeSelection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var hoveringPlayer = false
+    @State private var draggingProgress = false
     @State private var controlsVisible = true
     @State private var hideControlsTask: Task<Void, Never>?
     @State private var lyricSeekDraft: Double?
@@ -30,6 +35,7 @@ struct LibraryWindowView: View {
             settledMotionAlbumID = controller.selectedAlbum?.id
         }
         .onDisappear { hideControlsTask?.cancel() }
+        .onChange(of: controller.track?.id) { _, _ in lyricSeekDraft = nil }
         .onChange(of: controller.controlActivity) { _, _ in revealControls() }
         .onChange(of: controller.selectedAlbumIndex) { _, _ in revealControls() }
         .onChange(of: preferences.controlsAutoHideEnabled) { _, _ in revealControls() }
@@ -111,7 +117,7 @@ struct LibraryWindowView: View {
                     .opacity(controlsVisible ? 1 : 0)
                     .allowsHitTesting(false)
                 nowPlayingBar
-                    .frame(width: min(390, geometry.size.width - 40))
+                    .frame(width: min(496, geometry.size.width - 40))
                     .padding(.bottom, max(18, geometry.safeAreaInsets.bottom + 14))
                     .opacity(controlsVisible ? 1 : 0)
                     .offset(y: controlsVisible ? 0 : 12)
@@ -296,14 +302,14 @@ struct LibraryWindowView: View {
     private func revealControls() {
         hideControlsTask?.cancel()
         if !controlsVisible {
-            withAnimation(.easeInOut(duration: 0.22)) { controlsVisible = true }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { controlsVisible = true }
         }
         guard preferences.controlsAutoHideEnabled else { return }
         hideControlsTask = Task { @MainActor in
             do { try await Task.sleep(for: .seconds(preferences.controlsFadeSeconds)) }
             catch { return }
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeInOut(duration: 0.35)) { controlsVisible = false }
+            guard !Task.isCancelled, !hoveringPlayer, !draggingProgress, lyricSeekDraft == nil else { return }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) { controlsVisible = false }
         }
     }
 
@@ -312,34 +318,31 @@ struct LibraryWindowView: View {
             modeButton(.coverFlow, symbol: "square.stack.3d.up.fill", label: "封面流")
             modeButton(.albumWall, symbol: "square.grid.3x3.fill", label: "封面墙")
         }
-        .padding(4)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(.white.opacity(0.32), lineWidth: 1))
-        .overlay(alignment: .top) {
-            Capsule().fill(.white.opacity(0.25)).frame(width: 82, height: 1)
-        }
-        .shadow(color: .black.opacity(0.35), radius: 22, x: 0, y: 10)
+        .padding(5)
+        .modifier(SilverSurface(shape: Capsule()))
     }
 
     private func modeButton(_ mode: CoverDisplayMode, symbol: String, label: String) -> some View {
         Button {
             controller.noteControlInteraction()
-            withAnimation(.easeInOut(duration: 0.25)) { controller.setDisplayMode(mode) }
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.26)) { controller.setDisplayMode(mode) }
         } label: {
             Label(label, systemImage: symbol)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.white.opacity(controller.displayMode == mode ? 1 : 0.72))
-                .frame(width: 89, height: 30)
+                .frame(width: 99, height: 32)
                 .background {
                     if controller.displayMode == mode {
-                        Capsule().fill(.white.opacity(0.19))
-                            .overlay(Capsule().strokeBorder(.white.opacity(0.19), lineWidth: 1))
+                        Capsule().fill(.white.opacity(0.23))
+                            .overlay(Capsule().strokeBorder(.white.opacity(0.26), lineWidth: 0.75))
+                            .matchedGeometryEffect(id: "selectedMode", in: modeSelection)
                     }
                 }
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+        .accessibilityAddTraits(controller.displayMode == mode ? .isSelected : [])
         .help(mode == .albumWall ? "铺满屏幕的流动封面墙" : "经典 Cover Flow")
     }
 
@@ -368,7 +371,7 @@ struct LibraryWindowView: View {
                     .font(.system(size: 18, weight: .medium))
                     .foregroundStyle(.white)
             }
-            .frame(width: 34, height: 34)
+            .frame(width: 42, height: 42)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("Silver")
@@ -416,7 +419,7 @@ struct LibraryWindowView: View {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.75))
-                    .frame(width: 34, height: 34)
+                    .frame(width: 42, height: 42)
                     .background(.white.opacity(0.07), in: Circle())
             }
             .buttonStyle(.plain)
@@ -427,7 +430,7 @@ struct LibraryWindowView: View {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.75))
-                    .frame(width: 34, height: 34)
+                    .frame(width: 42, height: 42)
                     .background(.white.opacity(0.07), in: Circle())
             }
             .buttonStyle(.plain)
@@ -449,19 +452,28 @@ struct LibraryWindowView: View {
             let firstIndex = showsLyrics ? selectedIndex : max(0, selectedIndex - 2)
             let lastIndex = showsLyrics ? selectedIndex : min(albums.count - 1, selectedIndex + 2)
             let availableCoverWidth = max(220, geometry.size.width - lyricsWidth - 95)
-            let topInset = max(16, geometry.size.height * 0.03)
-            let bottomInset = max(16, geometry.size.height * 0.025)
+            let topInset = max(18, geometry.safeAreaInsets.top + 14) + 56
+            let bottomInset = max(18, geometry.safeAreaInsets.bottom + 14) + 92
             let browsingSize = min(showsLyrics ? availableCoverWidth * 0.84 : geometry.size.width * 0.58,
-                                   (geometry.size.height - topInset - bottomInset) / 1.28)
+                                   max(160, geometry.size.height - topInset - bottomInset))
             let idleSize = min(showsLyrics ? availableCoverWidth * 0.88 : geometry.size.width * 0.68,
                                geometry.size.height * (showsLyrics ? 0.70 : 0.83))
             let coverSize = controlsVisible ? browsingSize : idleSize
             let gap = min(geometry.size.width * 0.29, coverSize * 0.58)
             let coverTop = showsLyrics ? (geometry.size.height - coverSize * 1.38) / 2 :
-                (controlsVisible ? topInset : (geometry.size.height - coverSize) / 2)
+                (controlsVisible ? topInset + max(0, geometry.size.height - topInset - bottomInset - coverSize) / 2 : (geometry.size.height - coverSize) / 2)
             let coverCenterX = showsLyrics ? (geometry.size.width - lyricsWidth) * 0.48 : geometry.size.width / 2
             ZStack {
                 Color(red: 0.045, green: 0.052, blue: 0.075)
+                if !reduceTransparency, let artwork = controller.selectedAlbum.flatMap({ controller.artwork(for: $0) }) {
+                    Image(nsImage: artwork)
+                        .resizable().scaledToFill()
+                        .frame(width: 96, height: 64).clipped()
+                        .blur(radius: 14).drawingGroup()
+                        .scaleEffect(x: geometry.size.width / 96, y: geometry.size.height / 64)
+                        .opacity(0.34)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
                 if albums.isEmpty {
                     emptyLibrary
                 } else {
@@ -503,8 +515,8 @@ struct LibraryWindowView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .animation(.easeOut(duration: 0.30), value: controller.selectedAlbumIndex)
-            .animation(.easeInOut(duration: 0.4), value: controlsVisible)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.30), value: controller.selectedAlbumIndex)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: controlsVisible)
             .animation(.easeInOut(duration: 0.3), value: albums.count)
         }
         .clipped()
@@ -712,7 +724,55 @@ struct LibraryWindowView: View {
     }
 
     private var nowPlayingBar: some View {
-        HStack(spacing: 8) {
+        let expanded = !preferences.progressOnHover || hoveringPlayer || draggingProgress
+        return VStack(spacing: 4) {
+            transportRow
+            if expanded {
+                let duration = max(1, controller.track?.duration ?? 1)
+                HStack(spacing: 9) {
+                    Text(timeString(lyricSeekDraft ?? controller.position))
+                    Slider(value: Binding(
+                        get: { min(duration, max(0, lyricSeekDraft ?? controller.position)) },
+                        set: { lyricSeekDraft = $0 }
+                    ), in: 0...duration) { editing in
+                        draggingProgress = editing
+                        if !editing, let position = lyricSeekDraft {
+                            controller.seek(to: position)
+                            lyricSeekDraft = nil
+                        }
+                        revealControls()
+                    }
+                    .controlSize(.small)
+                    .tint(.white)
+                    .accessibilityLabel("播放进度")
+                    .disabled((controller.track?.duration ?? 0) <= 0 || controller.isStartingPlayback)
+                    Text(timeString(controller.track?.duration ?? 0))
+                }
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.84))
+                .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 9)
+        .frame(height: expanded ? 82 : 60, alignment: .top)
+        .modifier(SilverSurface(shape: RoundedRectangle(cornerRadius: 26, style: .continuous)))
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: expanded)
+        .frame(height: 82, alignment: .top)
+        .contentShape(Rectangle())
+        .onHover { inside in
+            hoveringPlayer = inside
+            revealControls()
+        }
+        .onDisappear {
+            hoveringPlayer = false
+            draggingProgress = false
+            lyricSeekDraft = nil
+        }
+    }
+
+    private var transportRow: some View {
+        HStack(spacing: 10) {
             Button {
                 controller.showCurrentAlbumLyrics()
                 revealControls()
@@ -725,11 +785,11 @@ struct LibraryWindowView: View {
             .accessibilityLabel("显示当前专辑封面与歌词")
             VStack(alignment: .leading, spacing: 4) {
                 Text(controller.track?.title ?? "尚未播放歌曲")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .lineLimit(1)
                 Text(controller.isStartingPlayback ? "正在连接音乐…" : (controller.track?.artist ?? playbackHint))
-                    .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.58))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.76))
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -750,6 +810,8 @@ struct LibraryWindowView: View {
                     .frame(width: 25, height: 34)
             }
             .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
             .help("播放顺序：\(controller.playbackOrder.title)")
             .accessibilityLabel("播放顺序：\(controller.playbackOrder.title)")
 
@@ -757,16 +819,20 @@ struct LibraryWindowView: View {
                 Image(systemName: "backward.end.fill").font(.system(size: 14))
             }
             .buttonStyle(TransportButtonStyle())
+            .accessibilityLabel("上一首")
+            .help("上一首")
             .disabled(!controller.canControl)
 
             Button(action: controller.togglePlayback) {
                 Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 12, weight: .bold))
+                    .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(Color(red: 0.10, green: 0.11, blue: 0.14))
-                    .frame(width: 30, height: 30)
+                    .frame(width: 38, height: 38)
                     .background(.white, in: Circle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(controller.isPlaying ? "暂停" : "播放")
+            .help(controller.isPlaying ? "暂停" : "播放")
             .disabled(!controller.canControl || controller.isStartingPlayback)
             .opacity(controller.canControl ? 1 : 0.52)
 
@@ -774,39 +840,12 @@ struct LibraryWindowView: View {
                 Image(systemName: "forward.end.fill").font(.system(size: 14))
             }
             .buttonStyle(TransportButtonStyle())
+            .accessibilityLabel("下一首")
+            .help("下一首")
             .disabled(!controller.canControl)
         }
-        .padding(.horizontal, 13)
-        .frame(height: 56)
-        .background {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(LinearGradient(
-                            colors: [.white.opacity(0.15), .white.opacity(0.035), .white.opacity(0.075)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ))
-                }
-                .overlay {
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .strokeBorder(LinearGradient(
-                            colors: [.white.opacity(0.34), .white.opacity(0.10), .white.opacity(0.20)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ), lineWidth: 1)
-                }
-                .shadow(color: .black.opacity(0.30), radius: 28, x: 0, y: 14)
-        }
-        .overlay(alignment: .top) {
-            Capsule()
-                .fill(.white.opacity(0.34))
-                .frame(width: 76, height: 1)
-                .padding(.top, 1)
-        }
-    }
 
+    }
     private var artworkThumb: some View {
         Group {
             if let artwork = controller.currentArtwork {
@@ -820,7 +859,7 @@ struct LibraryWindowView: View {
                 }
             }
         }
-        .frame(width: 34, height: 34)
+        .frame(width: 42, height: 42)
         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 7).stroke(.white.opacity(0.16), lineWidth: 1))
     }
@@ -988,12 +1027,36 @@ private struct TrackRowButtonStyle: ButtonStyle {
     }
 }
 
+private struct SilverSurface<S: InsettableShape>: ViewModifier {
+    let shape: S
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        content.background {
+            if opaque || contrast == .increased {
+                shape.fill(Color(white: 0.105))
+                    .overlay(shape.strokeBorder(.white.opacity(0.55), lineWidth: 1))
+            } else {
+                shape.fill(.regularMaterial)
+                    .overlay(shape.fill(LinearGradient(
+                        colors: [.white.opacity(0.10), .black.opacity(0.15), .black.opacity(0.06)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing)))
+                    .overlay(shape.strokeBorder(LinearGradient(
+                        colors: [.white.opacity(0.48), .white.opacity(0.09), .white.opacity(0.26)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.9))
+            }
+        }
+        .shadow(color: .black.opacity(0.28), radius: 16, y: 7)
+    }
+}
+
 private struct TransportButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 14, weight: .semibold))
             .foregroundStyle(.white.opacity(configuration.isPressed ? 0.55 : 0.84))
-            .frame(width: 28, height: 34)
+            .frame(width: 32, height: 36)
             .buttonStyle(.plain)
     }
 }

@@ -4,6 +4,7 @@ import Foundation
 import ImageIO
 import MusicKit
 import Network
+import iTunesLibrary
 
 struct TrackInfo: Equatable, Sendable {
     let id: String
@@ -24,6 +25,7 @@ struct LibraryTrack: Hashable, Sendable {
     let discNumber: Int
     let isCompilation: Bool
     let year: Int
+    var localURL: URL? = nil
 }
 
 struct LibraryAlbum: Identifiable, Sendable {
@@ -134,7 +136,10 @@ final class MusicController: ObservableObject {
     @Published private(set) var filteredCoverCount = 0
     private var previews: [String: NSImage] = [:]
     private var missingSources = Set<String>()
-    private var sourceScan: Task<Void, Never>?
+    private var syncTask: Task<Void, Never>?
+    private var libraryObserver: NSObjectProtocol?
+    private var lastLibraryCheck = Date.distantPast
+    private var lastSnapshot: Set<LibraryTrack>?
     private var loadToken = UUID()
     private var libraryLoad: Task<Void, Never>?
     private var permissionRequest: Task<Void, Never>?
@@ -177,7 +182,7 @@ final class MusicController: ObservableObject {
     private struct PlaybackRequest {
         let generation: Int
         let track: LibraryTrack
-        let musicTrack: Track
+        let musicTrack: Track?
         let started = DispatchTime.now().uptimeNanoseconds
     }
 
@@ -199,7 +204,24 @@ final class MusicController: ObservableObject {
         let command: TransportCommand
     }
 
+    private func scheduleLibrarySync() {
+        syncTask?.cancel()
+        syncTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(2))
+                while self?.libraryLoading == true { try await Task.sleep(for: .seconds(1)) }
+            } catch { return }
+            guard let self, !self.isShuttingDown, self.libraryAccessIssue == nil else { return }
+            self.loadLibrary(automatic: true)
+        }
+    }
+
     init() {
+        libraryObserver = DistributedNotificationCenter.default().addObserver(
+            forName: .ITLibraryDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.scheduleLibrarySync() }
+        }
         network.start(queue: DispatchQueue(label: "Silver.connectivity"))
         player.state.repeatMode = MusicKit.MusicPlayer.RepeatMode.none
         player.state.shuffleMode = .off
@@ -243,7 +265,8 @@ final class MusicController: ObservableObject {
         pendingTransport.removeAll()
         libraryLoad?.cancel()
         permissionRequest?.cancel()
-        sourceScan?.cancel()
+        syncTask?.cancel()
+        if let libraryObserver { DistributedNotificationCenter.default().removeObserver(libraryObserver) }
         previewScan?.cancel()
         nativePlayTask?.cancel()
         playbackTask?.cancel()
@@ -385,6 +408,8 @@ final class MusicController: ObservableObject {
         guard !libraryLoading, !isShuttingDown else { return }
         if libraryAccessIssue != nil {
             loadLibrary()
+        } else if lastSnapshot != nil && Date().timeIntervalSince(lastLibraryCheck) > 30 {
+            scheduleLibrarySync()
         } else if !allAlbums.isEmpty {
             let token = loadToken
             Task { [weak self] in
@@ -395,7 +420,7 @@ final class MusicController: ObservableObject {
         }
     }
 
-    func loadLibrary() {
+    func loadLibrary(automatic: Bool = false) {
         guard !libraryLoading, !isShuttingDown else { return }
         libraryLoad?.cancel()
         libraryLoading = true
@@ -429,9 +454,18 @@ final class MusicController: ObservableObject {
             do {
                 var request = MusicLibraryRequest<Track>()
                 request.limit = 10000
-                let response = try await request.response()
+                let items: [Track]
+                var nativeFailed = false
+                do {
+                    items = Array(try await request.response().items)
+                } catch {
+                    guard self.musicTracks.isEmpty else { throw error }
+                    nativeFailed = true
+                    items = []
+                    Self.appendPlaybackLog("phase=music-kit-unavailable", error: error)
+                }
                 guard self.loadToken == token, !Task.isCancelled else { return }
-                let libraryTracks = response.items.compactMap { item -> LibraryTrack? in
+                let nativeTracks = items.compactMap { item -> LibraryTrack? in
                     guard case .song(let song) = item else { return nil }
                     let album = song.albumTitle ?? ""
                     let relatedAlbum = song.albums?.first
@@ -449,34 +483,43 @@ final class MusicController: ObservableObject {
                         year: year
                     )
                 }
-                self.musicTracks = Dictionary(response.items.compactMap { item in
+                let inventory = try? await self.localFileResolver.inventory(nativeTracks)
+                guard self.loadToken == token, !Task.isCancelled, !self.isShuttingDown else { return }
+                if inventory == nil && (nativeTracks.isEmpty || self.lastSnapshot?.contains(where: { $0.localURL != nil }) == true) {
+                    throw CocoaError(.fileReadUnknown)
+                }
+                let libraryTracks = inventory?.tracks ?? nativeTracks
+                if nativeFailed && libraryTracks.isEmpty { throw CocoaError(.fileReadUnknown) }
+                let sources = inventory?.sources ?? [:]
+                let snapshot = Set(libraryTracks)
+                self.lastLibraryCheck = Date()
+                if automatic && snapshot == self.lastSnapshot {
+                    self.libraryLoading = false
+                    self.libraryLoad = nil
+                    return
+                }
+                self.lastSnapshot = snapshot
+                self.musicTracks = Dictionary(items.compactMap { item in
                     guard case .song = item else { return nil }
                     return (item.id.rawValue, item)
                 }, uniquingKeysWith: { first, _ in first })
                 self.previewScan?.cancel()
-                self.sourceScan?.cancel()
                 self.missingSources.removeAll()
                 guard !self.isShuttingDown else { return }
                 self.allAlbums = Self.groupAlbums(from: libraryTracks)
-                self.searchText = ""
+                if !automatic { self.searchText = "" }
                 let validAlbums = Set(self.allAlbums.map(\.id))
                 self.previews = self.previews.filter { validAlbums.contains($0.key) }
                 let artwork = self.musicTracks.values.filter { $0.artwork != nil }.count
                 Self.appendPlaybackLog("phase=library-loaded total=\(libraryTracks.count) artwork=\(artwork)", error: nil)
-                self.sourceScan = Task { [weak self] in
-                    guard let self else { return }
-                    let sources = (try? await self.localFileResolver.inventory(libraryTracks)) ?? [:]
-                    guard !Task.isCancelled, !self.isShuttingDown else { return }
-                    self.missingSources = Set(libraryTracks.compactMap { track -> String? in
-                        guard let item = self.musicTracks[track.id], sources[track.id] != .local,
-                              track.id != self.track?.id, CatalogSongLookup.catalogID(from: item.url) == nil else { return nil }
-                        return sources[track.id] == .missing ? track.id : nil
-                    })
-                    let local = sources.values.filter { $0 == .local }.count
-                    let cloud = sources.values.filter { $0 == .cloud }.count
-                    Self.appendPlaybackLog("phase=source-scan total=\(libraryTracks.count) local=\(local) cloud=\(cloud) missing=\(self.missingSources.count)", error: nil)
-                    self.applyVisibility()
-                }
+                self.missingSources = Set(libraryTracks.compactMap { track -> String? in
+                    guard let item = self.musicTracks[track.id], sources[track.id] != .local,
+                          track.id != self.track?.id, CatalogSongLookup.catalogID(from: item.url) == nil else { return nil }
+                    return sources[track.id] == .missing ? track.id : nil
+                })
+                let local = sources.values.filter { $0 == .local }.count
+                let cloud = sources.values.filter { $0 == .cloud }.count
+                Self.appendPlaybackLog("phase=source-scan total=\(libraryTracks.count) local=\(local) cloud=\(cloud) missing=\(self.missingSources.count)", error: nil)
                 self.requestedArtworkSizes.removeAll()
                 self.loadedArtworkSizes.removeAll()
                 self.libraryArtworkMisses.removeAll()
@@ -606,7 +649,6 @@ final class MusicController: ObservableObject {
     }
 
     func restoreHiddenTracks() {
-        sourceScan?.cancel()
         unavailable.restore()
         firstPlaybackFailure.removeAll()
         missingSources.removeAll()
@@ -832,7 +874,8 @@ final class MusicController: ObservableObject {
         coverTransitionTask?.cancel()
         coverTransitionTask = nil
         isCoverTransitioning = false
-        guard let musicTrack = musicTracks[libraryTrack.id] else {
+        let musicTrack = musicTracks[libraryTrack.id]
+        guard musicTrack != nil || libraryTrack.localURL != nil else {
             playbackMessage = "这首歌曲已不在当前资料库中，请重新读取资料库后再试。"
             return
         }
@@ -855,7 +898,7 @@ final class MusicController: ObservableObject {
                           album: libraryTrack.album, duration: libraryTrack.duration)
         position = 0
         beginLoadingLyricsForCurrentTrack()
-        loadCurrentArtwork(from: musicTrack.artwork)
+        loadCurrentArtwork(from: musicTrack?.artwork)
         if playbackOrder == .shuffle, !preservingPlaybackOrder {
             resetShuffleHistory(startingAt: libraryTrack.id)
         }
@@ -1104,13 +1147,30 @@ final class MusicController: ObservableObject {
         }
 
         do {
-            try await playNative(request.musicTrack, for: request, source: "single")
+            if request.track.localURL != nil {
+                let started = await startLocalFallback(request)
+                guard isCurrent(request) else { return }
+                if started {
+                    firstPlaybackFailure.removeValue(forKey: request.track.id)
+                    isStartingPlayback = false
+                    refresh()
+                    return
+                }
+            }
+            guard let native = request.musicTrack else {
+                isStartingPlayback = false
+                status = .stopped
+                if SilverPreferences.shared.quickSkip { skipUnavailableTrack(request, hide: false) }
+                else { playbackMessage = "本地歌曲无法播放，请检查文件是否仍可读取。" }
+                return
+            }
+            try await playNative(native, for: request, source: "single")
             guard isCurrent(request) else { return }
         } catch {
             guard isCurrent(request) else { return }
             player.stop()
             player.queue = ApplicationMusicPlayer.Queue(for: [Track]())
-            let localStarted = await startLocalFallback(request)
+            let localStarted = request.track.localURL == nil ? await startLocalFallback(request) : false
             guard isCurrent(request) else { return }
             if !localStarted {
                 let quickSkip = SilverPreferences.shared.quickSkip && !prefersSystemMusic
@@ -1250,7 +1310,7 @@ final class MusicController: ObservableObject {
     }
 
     private func startCatalogFallback(_ request: PlaybackRequest) async -> Bool {
-        guard case .song(let source) = request.musicTrack else { return false }
+        guard case .song(let source)? = request.musicTrack else { return false }
         do {
             writePlaybackDiagnostic(request, phase: "catalog-lookup", queueCount: 0)
             let lookup = Task { try await CatalogSongLookup.song(for: source) }
@@ -1413,7 +1473,7 @@ final class MusicController: ObservableObject {
         let elapsed = (DispatchTime.now().uptimeNanoseconds - request.started) / 1_000_000
         let summary = "phase=\(phase) generation=\(request.generation) id=\(request.track.id) " +
             "song=\(request.track.title) album=\(request.track.album) " +
-            "hasPlayParameters=\(request.musicTrack.playParameters != nil) queueCount=\(queueCount) elapsedMs=\(elapsed)"
+            "hasPlayParameters=\(request.musicTrack?.playParameters != nil) queueCount=\(queueCount) elapsedMs=\(elapsed)"
         Self.appendPlaybackLog(summary, error: error)
     }
 

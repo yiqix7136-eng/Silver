@@ -8,7 +8,7 @@ Silver 是一款 macOS 专辑封面播放器。它通过 MusicKit 读取 Apple M
 
 ## 安装与构建
 
-[下载 Silver 1.24.1](https://github.com/yiqix7136-eng/Silver/releases/tag/v1.24.1)（本机自签名，未经 Apple 公证）。需要 macOS 14 或更新版本。首次启动时允许“媒体与 Apple Music”访问权限。若系统再次询问，请在 Silver 中点「请求授权」。
+[下载 Silver 1.24.5](https://github.com/yiqix7136-eng/Silver/releases/tag/v1.24.5)（本机自签名，未经 Apple 公证）。需要 macOS 14 或更新版本。首次启动时允许“媒体与 Apple Music”访问权限。若系统再次询问，请在 Silver 中点「请求授权」。
 
 源码构建需要 Xcode 命令行工具、Swift 5.9 以上和 Python 3：
 
@@ -18,6 +18,9 @@ open outputs/Silver.app
 ```
 
 ## 功能
+
+- 自动同步系统“音乐”中导入或删除的本地歌曲。匹配到可读、未受保护的本地文件时，默认优先播放本地版本。也可以从 Silver 菜单手动重新读取资料库。
+- 将鼠标移到底部播放栏可显示并拖动进度条。在设置里关闭“仅在鼠标悬停于底部播放栏时显示进度条”即可常显。
 
 - 默认只展示成功读出真实封面的专辑并从中播放。关闭“只显示有封面的专辑”可以浏览其他曲目。重新读取资料库时会重新检查本机音源与封面。
 

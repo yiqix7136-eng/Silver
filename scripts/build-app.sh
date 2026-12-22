@@ -19,7 +19,7 @@ fi
 ICONSET_PATH="$PROJECT_DIR/work/AppIcon.iconset"
 mkdir -p "$ICONSET_PATH"
 ICON_MASTER="$PROJECT_DIR/work/AppIcon-1024.png"
-cp "$PROJECT_DIR/Resources/SilverIcon-1024.png" "$ICON_MASTER"
+swift "$PROJECT_DIR/scripts/FrameIcon.swift" "$PROJECT_DIR/Resources/SilverIcon-1024.png" "$ICON_MASTER"
 cp "$ICON_MASTER" "$ICONSET_PATH/icon_512x512@2x.png"
 for SIZE in 16 32 128 256 512; do
   sips -z "$SIZE" "$SIZE" "$ICON_MASTER" --out "$ICONSET_PATH/icon_${SIZE}x${SIZE}.png" >/dev/null

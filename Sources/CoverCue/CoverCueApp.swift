@@ -173,7 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     @objc func showSettings() {
         if settingsWindow == nil {
-            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 505),
+            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 540),
                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
             panel.title = "Silver 设置"
             panel.isReleasedWhenClosed = false

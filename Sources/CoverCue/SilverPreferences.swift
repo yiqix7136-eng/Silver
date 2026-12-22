@@ -5,6 +5,9 @@ import SwiftUI
 final class SilverPreferences: ObservableObject {
     static let shared = SilverPreferences()
 
+    @Published var progressOnHover: Bool {
+        didSet { UserDefaults.standard.set(progressOnHover, forKey: "SilverProgressOnHover") }
+    }
     @Published var controlsAutoHideEnabled: Bool {
         didSet { UserDefaults.standard.set(controlsAutoHideEnabled, forKey: "SilverControlsAutoHideEnabled") }
     }
@@ -29,6 +32,7 @@ final class SilverPreferences: ObservableObject {
 
     private init() {
         let defaults = UserDefaults.standard
+        progressOnHover = defaults.object(forKey: "SilverProgressOnHover") as? Bool ?? true
         controlsAutoHideEnabled = defaults.object(forKey: "SilverControlsAutoHideEnabled") == nil
             ? true : defaults.bool(forKey: "SilverControlsAutoHideEnabled")
         controlsFadeSeconds = defaults.object(forKey: "SilverControlsFadeSeconds") == nil
@@ -63,6 +67,7 @@ struct SilverSettingsView: View {
             Toggle("快速跳过内置播放器和本地都无法播放的歌曲", isOn: $preferences.quickSkip)
                 .disabled(preferences.prefersSystemMusic)
             Toggle("优先用系统“音乐”播放", isOn: $preferences.prefersSystemMusic)
+            Toggle("仅在鼠标悬停于底部播放栏时显示进度条", isOn: $preferences.progressOnHover)
             Toggle("不操作时隐藏顶部切换与底部播放条", isOn: $preferences.controlsAutoHideEnabled)
             LabeledContent("隐藏等待时间") {
                 Slider(value: $preferences.controlsFadeSeconds, in: 1...15, step: 0.5)
@@ -96,6 +101,6 @@ struct SilverSettingsView: View {
                 .foregroundStyle(.secondary)
         }
         .padding(24)
-        .frame(width: 500, height: 505)
+        .frame(width: 500, height: 540)
     }
 }

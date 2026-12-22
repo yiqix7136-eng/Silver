@@ -11,7 +11,9 @@ actor LocalMusicFileResolver {
     private var sources: [Metadata: Set<Source>] = [:]
     enum Source { case local, cloud, missing, unknown }
 
-    func inventory(_ tracks: [LibraryTrack]) throws -> [String: Source] {
+    private var imported: [LibraryTrack] = []
+
+    func inventory(_ tracks: [LibraryTrack]) throws -> (tracks: [LibraryTrack], sources: [String: Source]) {
         library = nil
         mediaItemsByMetadata = nil
         try loadLibraryIfNeeded()
@@ -28,7 +30,34 @@ actor LocalMusicFileResolver {
                 result[track.id] = .missing
             }
         }
-        return result
+        let merged = Self.merge(tracks, imports: imported)
+        for song in merged where song.localURL != nil { result[song.id] = .local }
+        return (merged, result)
+    }
+
+    // Prefer a single matching MusicKit identity. Ambiguous editions keep their own file ID.
+    nonisolated static func merge(_ tracks: [LibraryTrack], imports: [LibraryTrack]) -> [LibraryTrack] {
+        var merged = tracks
+        let index = Dictionary(grouping: tracks.indices) {
+            SongKey(title: tracks[$0].title, artist: tracks[$0].artist)
+        }
+        var files = Set<URL>()
+        for song in imports.sorted(by: { $0.id < $1.id }) {
+            guard let url = song.localURL, files.insert(url.standardizedFileURL).inserted else { continue }
+            let matches = (index[SongKey(title: song.title, artist: song.artist)] ?? []).filter {
+                let t = tracks[$0]
+                return (t.album.isEmpty || song.album.isEmpty || t.album.localizedCaseInsensitiveCompare(song.album) == .orderedSame)
+                    && (t.duration <= 0 || song.duration <= 0 || abs(t.duration - song.duration) <= 2)
+                    && (t.trackNumber == 0 || song.trackNumber == 0 || t.trackNumber == song.trackNumber)
+                    && (t.discNumber == 0 || song.discNumber == 0 || t.discNumber == song.discNumber)
+            }
+            if matches.count == 1, let i = matches.first, merged[i].localURL == nil {
+                merged[i].localURL = url
+            } else {
+                merged.append(song)
+            }
+        }
+        return merged
     }
 
     private var artworkRetryAfter = Date.distantPast
@@ -55,6 +84,9 @@ actor LocalMusicFileResolver {
         try Task.checkCancellation()
         try loadLibraryIfNeeded()
 
+        if let url = track.localURL {
+            return url.isFileURL && FileManager.default.isReadableFile(atPath: url.path) ? url : nil
+        }
         let metadata = Metadata(title: track.title, artist: track.artist, album: track.album)
         func usable(_ item: LocalItem) -> Bool {
             !item.isDRMProtected && item.isLocalFile && item.url.isFileURL &&
@@ -108,6 +140,7 @@ actor LocalMusicFileResolver {
         var songIndex: [SongKey: [LocalItem]] = [:]
         var artworkIndex: [String: [ITLibMediaItem]] = [:]
         var indexedSources: [Metadata: Set<Source>] = [:]
+        var songs: [LibraryTrack] = []
         for item in mediaItems {
             try Task.checkCancellation()
             if item.hasArtworkAvailable {
@@ -140,9 +173,18 @@ actor LocalMusicFileResolver {
                 trackNumber: Int(item.trackNumber),
                 duration: Double(item.totalTime) / 1000
             )
+            if item.mediaKind == .kindSong, source == .local, localItem.isLocalFile, !localItem.isDRMProtected {
+                songs.append(LibraryTrack(id: "local:" + item.persistentID.stringValue,
+                    title: item.title, artist: metadata.artist, album: metadata.album,
+                    albumArtist: item.album.albumArtist ?? metadata.artist,
+                    duration: localItem.duration, trackNumber: localItem.trackNumber,
+                    discNumber: localItem.discNumber, isCompilation: item.album.isCompilation,
+                    year: Int(item.year), localURL: url))
+            }
             index[metadata, default: []].append(localItem)
             songIndex[SongKey(title: item.title, artist: item.artist?.name ?? ""), default: []].append(localItem)
         }
+        imported = songs
         sources = indexedSources
         mediaItemsByMetadata = index
         mediaItemsBySong = songIndex
